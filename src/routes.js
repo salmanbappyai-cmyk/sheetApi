@@ -1,7 +1,7 @@
 /**
  * src/routes.js
  * ─────────────────────────────────────────────────────────────
- * API endpoints with validation and error handling.
+ * Fastify routes for Sheets CRUD.
  * ─────────────────────────────────────────────────────────────
  */
 
@@ -10,7 +10,6 @@ import {
   getSheetsMeta,
   readSheet,
   appendRow,
-  appendRowsBatch,
   updateRowsByObject,
   deleteRows,
 } from './sheetsHelper.js';
@@ -25,7 +24,7 @@ function handleError(reply, err) {
 
 export default async function routes(fastify) {
 
-  // 1. Read All Tabs (converts each tab to array of objects)
+  // 1. READ
   fastify.get('/read/:spreadsheetId', async (request, reply) => {
     try {
       const { spreadsheetId } = request.params;
@@ -41,51 +40,62 @@ export default async function routes(fastify) {
     } catch (err) { handleError(reply, err); }
   });
 
-  // 2. Append (Single Row)
+  // 2. APPEND (Single)
   fastify.post('/append', async (request, reply) => {
     try {
       const { spreadsheetId, sheetName, data } = request.body;
-      if (!spreadsheetId || !sheetName || !data) throw new Error("Missing spreadsheetId, sheetName or data in body.");
+      if (!spreadsheetId || !sheetName || !data) throw new Error("Missing parameters.");
       
       const result = await appendRow(getSheetsClient(), spreadsheetId, sheetName, data);
       reply.code(201).send({ success: true, updates: result });
     } catch (err) { handleError(reply, err); }
   });
 
-  // 3. Append Batch (Multiple Rows)
+  // 3. APPEND BATCH (Multiple)
   fastify.post('/append-batch', async (request, reply) => {
     try {
       const { spreadsheetId, sheetName, data } = request.body;
-      if (!Array.isArray(data)) throw new Error("data must be an array of objects.");
+      if (!Array.isArray(data)) throw new Error("Field 'data' must be an array.");
       
-      const result = await appendRowsBatch(getSheetsClient(), spreadsheetId, sheetName, data);
-      reply.code(201).send({ success: true, updates: result });
+      const sheets = getSheetsClient();
+      const results = [];
+      
+      // We loop through each to ensure duplicate check is applied to every entry
+      for (const item of data) {
+        try {
+          const res = await appendRow(sheets, spreadsheetId, sheetName, item);
+          results.push({ item, success: true, res });
+        } catch (e) {
+          results.push({ item, success: false, error: e.message });
+        }
+      }
+      
+      reply.code(201).send({ success: true, results });
     } catch (err) { handleError(reply, err); }
   });
 
-  // 4. Update (Batch - Row based)
+  // 4. UPDATE (Row Based)
   fastify.put('/update-batch', async (request, reply) => {
     try {
       const { spreadsheetId, sheetName, updates } = request.body;
-      if (!sheetName) throw new Error("sheetName is required for updates.");
-      if (!Array.isArray(updates)) throw new Error("updates must be an array.");
+      if (!sheetName || !Array.isArray(updates)) throw new Error("Invalid request body.");
       
       const result = await updateRowsByObject(getSheetsClient(), spreadsheetId, sheetName, updates);
       reply.send({ success: true, totalUpdatedCells: result.totalUpdatedCells || 0 });
     } catch (err) { handleError(reply, err); }
   });
 
-  // 5. Delete (Batch - Index based)
+  // 5. DELETE (Index Based)
   fastify.delete('/delete-batch', async (request, reply) => {
     try {
       const { spreadsheetId, sheetName, rowIndices } = request.body;
-      if (!rowIndices || !Array.isArray(rowIndices)) throw new Error("rowIndices must be an array.");
+      const indices = rowIndices || request.body.rows;
+      if (!Array.isArray(indices)) throw new Error("rowIndices must be an array.");
       
-      await deleteRows(getSheetsClient(), spreadsheetId, sheetName, rowIndices);
-      reply.send({ success: true, deletedRows: rowIndices.length });
+      await deleteRows(getSheetsClient(), spreadsheetId, sheetName, indices);
+      reply.send({ success: true, deletedRows: indices.length });
     } catch (err) { handleError(reply, err); }
   });
 
-  // Health check
-  fastify.get('/health', async () => ({ status: 'online', time: new Date().toISOString() }));
+  fastify.get('/health', async () => ({ status: 'ok' }));
 }
